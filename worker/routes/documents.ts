@@ -48,6 +48,14 @@ documents.post('/', async (c) => {
   if (!form || !(file instanceof File)) return c.json({ error: 'Choose a file to upload.' }, 400);
   const pid = form.get('project_id') || null;
   const template = form.get('is_template') === '1';
+  // v2.14: an image added to a task (a photo, a diagram of its steps). Sealed like the task; never a project file or a template.
+  const tid = form.get('task_id') || null;
+  let tkind: 'personal' | 'work' | null = null;
+  if (tid !== null) {
+    if (typeof tid !== 'string' || pid !== null || template) return c.json({ error: 'task_id goes alone' }, 400);
+    tkind = (await c.env.DB.prepare('SELECT kind FROM tasks WHERE id = ?1 AND deleted_at IS NULL').bind(tid).first<{ kind: 'personal' | 'work' }>())?.kind ?? null;
+    if (!tkind) return c.json({ error: 'task_id is not a task' }, 400);
+  }
   let pkind: 'personal' | 'work' | null = null;
   if (pid !== null) {
     pkind = typeof pid === 'string' ? await projectKind(c.env, pid) : null;
@@ -56,10 +64,11 @@ documents.post('/', async (c) => {
   const name = cleanName(file.name);
   if (!name) return c.json({ error: 'The file needs a name.' }, 400);
   // A file uploaded from the Knowledge screen for a work collection has no project but is sealed like a work file (knowledge_work=1); a project's kind overrides it.
-  const sealed = pkind === 'work' || (pid === null && form.get('knowledge_work') === '1');
+  const sealed = pkind === 'work' || tkind === 'work' || (pid === null && tid === null && form.get('knowledge_work') === '1');
   // Size and type are judged on the File before its bytes are copied out, so an oversize work file is refused without a second copy.
   const early = checkDoc({ name, type: file.type, size: file.size }, new Uint8Array(await file.slice(0, 4096).arrayBuffer()), sealed);
   if ('error' in early) return c.json({ error: early.error }, 400);
+  if (tid !== null && early.kind !== 'png' && early.kind !== 'jpg') return c.json({ error: 'A task takes images (PNG, JPG).' }, 400);
   const checked = early, size = file.size;
   let bytes: Uint8Array | null = new Uint8Array(await file.arrayBuffer());
   form = null; // the multipart body is no longer needed; let it go before the sealing copies are made
@@ -73,12 +82,12 @@ documents.post('/', async (c) => {
   bytes = null; // a sealed upload keeps only the ciphertext from here on
   await c.env.FILES.put(r2_key, body,
     sealed ? { customMetadata: { sealed: '1' } } : { httpMetadata: { contentType: checked.type } });
-  const row: Row = { id, name, kind: checked.kind, size, content_type: checked.type, r2_key, project_id: pid as string | null, is_template: template ? 1 : 0,
+  const row: Row = { id, name, kind: checked.kind, size, content_type: checked.type, r2_key, project_id: pid as string | null, task_id: tid as string | null, is_template: template ? 1 : 0,
     placeholders: JSON.stringify(placeholders), text_indexed: 0, created_at: t, updated_at: t, deleted_at: null, enc_v: 0 };
   const s = await seal(c.env, 'documents', { ...row }, sealed ? 'work' : 'personal'); // the row's own `kind` is the file kind, so the sealing kind is passed
   try {
-    await c.env.DB.prepare('INSERT INTO documents (id, name, kind, size, content_type, r2_key, project_id, is_template, placeholders, text_indexed, created_at, updated_at, enc_v) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10,?10,?11)')
-      .bind(id, s.name, s.kind, s.size, s.content_type, r2_key, s.project_id, s.is_template, s.placeholders, t, s.enc_v).run();
+    await c.env.DB.prepare('INSERT INTO documents (id, name, kind, size, content_type, r2_key, project_id, task_id, is_template, placeholders, text_indexed, created_at, updated_at, enc_v) VALUES (?1,?2,?3,?4,?5,?6,?7,?12,?8,?9,0,?10,?10,?11)')
+      .bind(id, s.name, s.kind, s.size, s.content_type, r2_key, s.project_id, s.is_template, s.placeholders, t, s.enc_v, tid).run();
   } catch (e) { await c.env.FILES.delete(r2_key).catch(() => {}); throw e; }
   await audit(c.env, 'you', 'document.upload', id, { kind: checked.kind, size });
   return c.json({ document: asDoc(row) }, 201);

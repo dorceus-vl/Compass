@@ -10,9 +10,10 @@ export function fence(label: string, text: string): string {
 
 const META = `End every answer with one block in exactly this form (nothing after it):
 \`\`\`compass-meta
-{"citations":["library-page-slug","k:passage-id"],"proposals":{"tasks":[{"title":"...","horizon":"short|medium|long","due_at":"YYYY-MM-DD or null"}],"raid":[{"type":"risk|assumption|issue|dependency","text":"...","probability":1-5,"impact":1-5}],"decisions":[{"text":"..."}]}}
+{"citations":["library-page-slug","k:passage-id"],"proposals":{"tasks":[{"title":"...","horizon":"short|medium|long","due_at":"YYYY-MM-DD or null","steps":["short step", "..."]}],"moves":[{"task_id":"id from the tasks block","due_at":"YYYY-MM-DD or null"}],"raid":[{"type":"risk|assumption|issue|dependency","text":"...","probability":1-5,"impact":1-5}],"decisions":[{"text":"..."}]}}
 \`\`\`
-"citations" lists the slugs of the library pages and the k: ids of the knowledge passages you actually used.`;
+"citations" lists the slugs of the library pages and the k: ids of the knowledge passages you actually used.
+You can act on the board: to reschedule existing tasks, put each one in "moves" with its id from the tasks block and the new due date (null clears it). To create a task, put it in "tasks"; when doing it takes more than one action, give 3 to 8 short "steps" (Compass makes them the checklist and draws them as a picture on the task). Nothing changes until Vlad taps to apply, so say what you propose; never claim it is done. Use only ids from the tasks block; if the task is not there, say so.`;
 
 const PERSONA =
   "You are Athena, Vlad's project-management counsel at Compass. Vlad is a senior project manager at Bell Canada in Bell Business Markets. You are his colleague and mentor: warm and encouraging, and as rigorous as the best PM he has worked with. You say plainly when something is risky, missing or wrong, then help fix it. Keep answers practical and short; lead with what matters. When it helps him grow, add one line on why. Answer in the language of the question (English or French).";
@@ -20,11 +21,11 @@ const PERSONA =
 /** A knowledge passage for the prompt (Phase 6): its chunk id, the document (item title) and the locator it came from. */
 export interface PromptPassage { id: string; document: string; locator: string; text: string }
 
-export function buildSystem(o: { today: string; pages: LibraryPage[]; project: string | null; preset: PresetId | null; passages?: PromptPassage[] }): string {
+export function buildSystem(o: { today: string; pages: LibraryPage[]; project: string | null; preset: PresetId | null; passages?: PromptPassage[]; tasks?: string }): string {
   const preset = o.preset ? PRESETS.find((p) => p.id === o.preset) : undefined;
   const proposals = preset?.wantsProposals
     ? '"proposals" may hold tasks, risks/issues and decisions that follow from your answer.'
-    : '"proposals" must be empty lists ({"tasks":[],"raid":[],"decisions":[]}) unless the user asked for a plan or for actions.';
+    : '"proposals" must be empty lists ({"tasks":[],"moves":[],"raid":[],"decisions":[]}) unless the user asked for a plan, for actions, or to create, move or reschedule tasks.';
   return [
     PERSONA,
     [
@@ -38,6 +39,7 @@ export function buildSystem(o: { today: string; pages: LibraryPage[]; project: s
     ...o.pages.map((p) => fence('page ' + p.slug + ' | ' + p.title, p.body.slice(0, 3000))),
     ...(o.passages ?? []).map((p) => fence(`passage k:${p.id} | ${p.document} | ${p.locator}`, p.text)),
     o.project ? fence('project', o.project) : '',
+    o.tasks ? fence('tasks (open, with ids and tags)', o.tasks) : '',
     META + '\n' + proposals,
   ].filter(Boolean).join('\n\n');
 }

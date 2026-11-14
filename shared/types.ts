@@ -182,11 +182,14 @@ export interface LibraryPage { slug: string; section: string; title: string; bod
 export type Provider = 'claude' | 'gemini';
 /** Model features, Athena's voice (ElevenLabs text-to-speech) and listening (speech-to-text), and knowledge embeddings (Workers AI), metered the same way. */
 export type AiFeature = 'copilot' | 'status_report' | 'plan_review' | 'brief' | 'athena_voice' | 'athena_listen' | 'knowledge_embed';
-export interface ProposedTask { title: string; horizon: Horizon; due_at: string | null }
+/** steps (v2.14): 3 to 8 short how-to steps; Compass makes them the checklist and draws them as a picture on the task. */
+export interface ProposedTask { title: string; horizon: Horizon; due_at: string | null; steps?: string[] }
+/** v2.14: Athena reschedules an existing task (an id from the task list she was given); applied only when Vlad taps. */
+export interface ProposedMove { task_id: string; title: string; due_at: string | null }
 /** One task Athena proposes from a forwarded email (Task 4b); lives in the client until Vlad accepts it. */
 export interface SplitProposal { title: string; due_at: string | null; horizon: Horizon; notes: string | null }
 export interface ProposedRaid { type: RaidType; text: string; probability: number | null; impact: number | null }
-export interface Proposals { tasks: ProposedTask[]; raid: ProposedRaid[]; decisions: { text: string }[] }
+export interface Proposals { tasks: ProposedTask[]; raid: ProposedRaid[]; decisions: { text: string }[]; moves?: ProposedMove[] }
 /** `kind` (KN2) is set only on a project-less thread ('work' from "No project (work)"); null means the project's kind, or personal without one. It never changes. */
 export interface AiThread { id: string; project_id: string | null; kind: Kind | null; title: string; provider: Provider; created_at: string; updated_at: string; deleted_at: string | null; enc_v: number }
 export interface AiMessage {

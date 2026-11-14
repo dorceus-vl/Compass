@@ -18,4 +18,11 @@ r = splitAnswer('Text\n```compass-meta\n{not json\n```', known);
 assert.deepEqual([r.content, isEmpty(r.proposals)], ['Text', true], 'a broken block is dropped, the answer kept');
 r = splitAnswer(meta({ proposals: { tasks: Array.from({ length: 30 }, (_, i) => ({ title: 't' + i, horizon: 'long' })) } }), known);
 assert.equal(r.proposals.tasks.length, 20, 'at most 20 of each');
+// v2.14: moves only for task ids Athena was shown, with our title; steps trimmed to 8.
+const shown = new Map([['t-1', 'Relay check'], ['t-2', 'Relay swap']]);
+r = splitAnswer(meta({ proposals: { moves: [{ task_id: 't-1', due_at: '2026-11-20', title: 'ignored' }, { task_id: 't-9', due_at: '2026-11-20' }, { task_id: 't-2', due_at: 'friday' }, { task_id: 't-2', due_at: null }],
+  tasks: [{ title: 'Swap relay', horizon: 'short', steps: ['Cut power', '', 7, ...Array.from({ length: 10 }, (_, i) => 's' + i)] }] } }), known, shown);
+assert.deepEqual(r.proposals.moves, [{ task_id: 't-1', title: 'Relay check', due_at: '2026-11-20' }, { task_id: 't-2', title: 'Relay swap', due_at: null }]);
+assert.deepEqual(r.proposals.tasks[0].steps, ['Cut power', 's0', 's1', 's2', 's3', 's4', 's5', 's6']);
+assert.equal(isEmpty(splitAnswer(meta({ proposals: { moves: [{ task_id: 't-1', due_at: '2026-11-20' }] } }), known).proposals), true, 'no task list, no moves');
 console.log('ai-meta: ok');

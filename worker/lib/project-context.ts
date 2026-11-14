@@ -71,3 +71,22 @@ export async function projectContext(env: Env, projectId: string): Promise<strin
     section('Last meeting reviews', meetings),
   ].filter(Boolean).join('\n\n');
 }
+
+/** v2.14: the open tasks Athena may act on (propose a move for), with their ids and tags. A project thread sees that project's tasks;
+ *  a thread with no project sees tasks of its own kind that are unfiled or in a live cloud project. Offline-only projects never appear.
+ *  At most 120 rows (no variable-length bind). `ids` maps each id shown to its title, so the answer can only move a task it was shown. */
+export async function actionableTasks(env: Env, projectId: string | null, kind: Kind): Promise<{ text: string; ids: Map<string, string> }> {
+  const sql = `SELECT t.* FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+    WHERE t.deleted_at IS NULL AND t.status != 'done' AND t.parent_id IS NULL AND ${projectId ? 't.project_id = ?1' : 't.kind = ?1'}
+      AND (t.project_id IS NULL OR (p.deleted_at IS NULL AND p.data_boundary = 'cloud'))
+    ORDER BY t.due_at IS NULL, t.due_at, t.created_at LIMIT 120`;
+  const rows = await openAll(env, 'tasks', (await env.DB.prepare(sql).bind(projectId ?? kind).all<Task>()).results);
+  const ids = new Map<string, string>();
+  const lines = rows.map((t) => {
+    ids.set(t.id, one(t.title));
+    let tags: string[] = [];
+    try { tags = JSON.parse(t.tags || '[]'); } catch { /* not a list: no tags */ }
+    return parts(['id', t.id], ['', one(t.title)], ['due', day(t.due_at)], ['status', t.status], ['tags', Array.isArray(tags) && tags.length ? tags.join(', ') : '']);
+  });
+  return { text: lines.join('\n'), ids };
+}

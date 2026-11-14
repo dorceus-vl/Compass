@@ -6,7 +6,9 @@ import { api, ApiError, online, SignedOut } from '../api.ts';
 import { ask, loadThread, loadThreads, loadSaved, loadUsage, saveMessage, providerReady, spend, usd, words, type Usage, type SavedMessage } from '../copilot.ts';
 import { govCreate } from '../gov.ts';
 import { idb } from '../store/db.ts';
-import { useStore, createTask } from '../store/useStore.ts';
+import { useStore, createTask, updateTask, resolveId } from '../store/useStore.ts';
+import { replay } from '../store/sync.ts';
+import { attachImage, stepsPicture } from '../ui/TaskImages.tsx';
 import { useLibrary } from '../library.ts';
 import { BUILTINS } from '../docs/templates.ts';
 import { useDocs } from './project/Documents.tsx';
@@ -56,11 +58,12 @@ function Threads({ projectId, openId, onOpen, rev }: { projectId?: string; openI
 }
 
 // ---------------------------------------------------------------- proposals
-type Row = { key: string; group: 'task' | 'raid' | 'decision'; text: string; chips: string[]; noun: string };
+type Row = { key: string; group: 'task' | 'move' | 'raid' | 'decision'; text: string; chips: string[]; noun: string };
 function ProposalsPanel({ m, project, kind }: { m: AiMessage; project: Project | null; kind: Kind }) {
   const pr = m.proposals!;
   const rows: Row[] = [
-    ...pr.tasks.map((t, i): Row => ({ key: `t${i}`, group: 'task', text: t.title, chips: [t.horizon, ...(t.due_at ? [fmtDue(t.due_at).text || t.due_at] : [])], noun: 'task' })),
+    ...(pr.moves ?? []).map((x, i): Row => ({ key: `m${i}`, group: 'move', text: x.title, chips: [x.due_at ? `move to ${fmtDue(x.due_at).text || x.due_at}` : 'clear the date'], noun: 'move' })),
+    ...pr.tasks.map((t, i): Row => ({ key: `t${i}`, group: 'task', text: t.title, chips: [t.horizon, ...(t.due_at ? [fmtDue(t.due_at).text || t.due_at] : []), ...(t.steps?.length ? [`${t.steps.length} steps`] : [])], noun: 'task' })),
     ...pr.raid.map((r, i): Row => ({ key: `r${i}`, group: 'raid', text: r.text, chips: [r.type, ...(r.probability && r.impact ? [`P${r.probability} × I${r.impact}`] : [])], noun: r.type })),
     ...pr.decisions.map((d, i): Row => ({ key: `d${i}`, group: 'decision', text: d.text, chips: ['decision'], noun: 'decision' })),
   ];
@@ -71,7 +74,7 @@ function ProposalsPanel({ m, project, kind }: { m: AiMessage; project: Project |
   const mark = `copilot:added:${m.id}`;
   useEffect(() => { void idb.get<{ keys: string[] }>('meta', mark).then((r) => setAdded(r?.keys ?? [])).catch(() => setAdded([])); }, [mark]);
   const gate = !project ? 'Pick a project to log these' : !online() ? 'Log these when you are back online' : '';
-  const usable = (r: Row) => r.group === 'task' || !gate;
+  const usable = (r: Row) => r.group === 'task' || r.group === 'move' || !gate;
   if (!added) return null;
   const todo = rows.filter((r) => !added.includes(r.key));
   const picked = todo.filter((r) => ticked.has(r.key) && usable(r));
@@ -83,11 +86,23 @@ function ProposalsPanel({ m, project, kind }: { m: AiMessage; project: Project |
         const i = Number(r.key.slice(1));
         let ok = false;
         try {
-          if (r.group === 'task') {
+          if (r.group === 'move') {
+            const x = pr.moves![i];
+            const local = await idb.get('tasks', await resolveId('tasks', x.task_id));
+            if (local) { await updateTask(x.task_id, { due_at: x.due_at }); ok = true; }
+          } else if (r.group === 'task') {
             const t = pr.tasks[i];
+            const checklist = t.steps?.length ? JSON.stringify(t.steps.map((text) => ({ id: crypto.randomUUID(), text, done: false }))) : null;
             // The server takes project and kind from this answer's thread (KN22); the kind here is only the local copy's until the next pull.
-            await createTask({ title: t.title, horizon: t.horizon, due_at: t.due_at, project_id: project?.id ?? null, kind: project?.kind ?? kind }, { from_message: m.id });
+            const made = await createTask({ title: t.title, horizon: t.horizon, due_at: t.due_at, project_id: project?.id ?? null, kind: project?.kind ?? kind, checklist }, { from_message: m.id });
             ok = true;
+            if (t.steps?.length && online()) { // the steps as a picture on the task, once the server has it; a miss leaves the checklist
+              try {
+                await replay();
+                const real = await resolveId('tasks', made.id);
+                if (!real.startsWith('tmp-')) await attachImage(real, await stepsPicture(t.title, t.steps), 'steps.png');
+              } catch { toast(`Added ${t.title}; its steps picture could not be made`); }
+            }
           } else if (r.group === 'raid') {
             const x = pr.raid[i];
             ok = !!(await govCreate(project!.id, 'raid', { type: x.type, text: x.text, ...(x.probability ? { probability: x.probability } : {}), ...(x.impact ? { impact: x.impact } : {}) }));
@@ -120,7 +135,7 @@ function ProposalsPanel({ m, project, kind }: { m: AiMessage; project: Project |
           </label>))}
         {gate && todo.some((r) => !usable(r)) && <small className="sub" role="note">{gate}</small>}
         {failed.length > 0 && <small className="sub" role="alert">Not added, try again: {failed.join('; ')}</small>}
-        <div><button type="button" className="btn primary" disabled={!picked.length || busy} onClick={() => void add()}>Add to the board</button></div>
+        <div><button type="button" className="btn primary" disabled={!picked.length || busy} onClick={() => void add()}>{picked.every((r) => r.group === 'move') ? 'Apply' : 'Add to the board'}</button></div>
       </>}
       {summary && <div className="chip ok" role="status" style={{ justifySelf: 'start' }}>Added: {summary}</div>}
     </div>

@@ -16,7 +16,7 @@ import { loadDoc, readBytes } from './documents.ts';
 import { attachmentText } from '../lib/extract.ts';
 import { MAX_IMAGE_BYTES } from '../lib/uploads.ts';
 import { retrieve, modelPage } from '../lib/library.ts';
-import { projectAccess, projectContext, threadAccess } from '../lib/project-context.ts';
+import { actionableTasks, projectAccess, projectContext, threadAccess } from '../lib/project-context.ts';
 import { allowedCollections, lockedOnly, pickCollections } from '../lib/knowledge.ts';
 import { hybridSearch, type FoundPassage } from '../lib/vectors.ts';
 
@@ -141,10 +141,11 @@ ai.post('/chat', async (c) => {
 
     // 6–8. Prompt, model call, validated answer.
     const asked = now();
-    const system = buildSystem({ today: localDate(settings.tz), pages, project: projectId ? await projectContext(env, projectId) : null, preset: preset?.id ?? null,
+    const board = await actionableTasks(env, projectId, kind);
+    const system = buildSystem({ today: localDate(settings.tz), pages, project: projectId ? await projectContext(env, projectId) : null, preset: preset?.id ?? null, tasks: board.text,
       passages: passages.map((p) => ({ id: p.id, document: p.item_title, locator: p.locator, text: p.text })) });
     const out = await runAi(env, preset?.feature ?? 'copilot', { provider, system, messages: [...trimHistory(history), { role: 'user', content: [message, ...fenced].join('\n\n') }], maxTokens: 2000, images });
-    const answer = splitAnswer(out.text, new Set([...pages.map((p) => p.slug), ...passages.map((p) => `k:${p.id}`)])); // stored citations keep only ids
+    const answer = splitAnswer(out.text, new Set([...pages.map((p) => p.slug), ...passages.map((p) => `k:${p.id}`)]), board.ids); // stored citations keep only ids
     // An empty answer (e.g. Gemini spent its budget thinking) is a provider failure: nothing is stored.
     if (!answer.content) throw new AiRefused('provider_error', `${provider === 'claude' ? 'Claude' : 'Gemini'} returned an empty answer.`);
     if (unsearched) answer.content += `\n\n${KNOWLEDGE_NOTE}`;
