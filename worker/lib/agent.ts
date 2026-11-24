@@ -46,6 +46,23 @@ export function parseNewTask(body: unknown): NewTask | { error: string } {
   return { title, due_at, horizon, project_id, notes };
 }
 
+export const AGENT_STATUSES = ['new', 'progress', 'hold', 'waiting', 'done'] as const;
+/** PATCH body for Kelly: only title, due_at, notes, status; the rules are parseNewTask's. */
+export function parsePatch(body: unknown): { title?: string; due_at?: string | null; notes?: string | null; status?: Task['status'] } | { error: string } {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const out: { title?: string; due_at?: string | null; notes?: string | null; status?: Task['status'] } = {};
+  const p = parseNewTask({ title: b.title ?? 'x', due_at: b.due_at, notes: b.notes });
+  if ('error' in p) return p;
+  if (b.title !== undefined) out.title = p.title;
+  if (b.due_at !== undefined) out.due_at = p.due_at;
+  if (b.notes !== undefined) out.notes = p.notes;
+  if (b.status !== undefined) {
+    if (!(AGENT_STATUSES as readonly unknown[]).includes(b.status)) return { error: 'status must be new, progress, hold, waiting or done' };
+    out.status = b.status as Task['status'];
+  }
+  return Object.keys(out).length ? out : { error: 'nothing to change' };
+}
+
 /** Counts include the call being made (its own row is written after the check): the 60th call in a minute passes, the 61st does not. */
 export function overLimit(callsLastMinute: number, writesLastHour: number, isWrite: boolean): 'rate' | 'writes' | null {
   if (callsLastMinute > MAX_CALLS_PER_MINUTE) return 'rate';

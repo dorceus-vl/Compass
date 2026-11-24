@@ -2,12 +2,13 @@ import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Env, Variables } from '../types.ts';
 import type { AgentScope, Milestone, Project, Task } from '../../shared/types.ts';
-import { allowed, shared, parseNewTask, overLimit, agentProject } from '../lib/agent.ts';
+import { allowed, shared, parseNewTask, parsePatch, overLimit, agentProject } from '../lib/agent.ts';
 import { safeEqual } from '../lib/inbox-parse.ts';
 import { open } from '../lib/enc.ts';
 import { now, audit, getSettings } from '../lib/db.ts';
 import { localDate } from '../lib/dates.ts';
-import { createTaskFromSource, loadTask, addEvent, completeTask } from './tasks.ts';
+import { createTaskFromSource, loadTask, addEvent, completeTask, updateTask, trashTask, restoreTask } from './tasks.ts';
+import { kellyLogRoutes, logWrite } from '../lib/kelly-log.ts';
 import { portfolioRows } from './projects.ts';
 import { hybridSearch } from '../lib/vectors.ts';
 import { AiRefused } from '../lib/ai.ts';
@@ -43,7 +44,7 @@ async function call(c: Ctx, action: string, scope: AgentScope, fn: () => Promise
   };
   const t = Date.now();
   const calls = (await count(env, `action LIKE 'agent.%'`, new Date(t - 60_000).toISOString())) + 1;
-  const writes = isWrite ? (await count(env, `action IN ('agent.tasks.create','agent.tasks.done') AND detail = '{"ok":true}'`, new Date(t - 3_600_000).toISOString())) + 1 : 0;
+  const writes = isWrite ? (await count(env, `action IN ('agent.tasks.create','agent.tasks.done','agent.tasks.update','agent.tasks.delete','agent.tasks.restore') AND detail = '{"ok":true}'`, new Date(t - 3_600_000).toISOString())) + 1 : 0;
   const over = overLimit(calls, writes, isWrite);
   if (over) { const r = over === 'rate' ? 'rate_limited' : 'write_limit'; return done(429, { error: r }, r); }
   const kelly = (await getSettings(env)).kelly;
@@ -121,7 +122,8 @@ agent.post('/tasks', (c) => call(c, 'agent.tasks.create', 'compass:write.tasks',
   // The task follows its project's kind (work-and-cloud is sealed as work); with no project it is personal.
   const task = await createTaskFromSource(env, { ...input, kind: 'personal', source_app: 'kelly' });
   await addEvent(env, task, 'kelly', 'created');
-  return { status: 201, target: task.id, body: { task: await agentTask(env, task, projects, true) } };
+  const log_id = await logWrite(c, 'tasks.create', task.id, { method: 'DELETE', path: `/tasks/${task.id}` });
+  return { status: 201, target: task.id, body: { task: await agentTask(env, task, projects, true), log_id } };
 }));
 
 agent.post('/tasks/:id/done', (c) => call(c, 'agent.tasks.done', 'compass:write.tasks', async () => {
@@ -131,7 +133,50 @@ agent.post('/tasks/:id/done', (c) => call(c, 'agent.tasks.done', 'compass:write.
   // Missing, trashed, a subtask, already done and not-shared all look the same.
   if (!task || task.parent_id || task.status === 'done' || !shared(task, projectOf(projects, task))) return { status: 404, refused: 'not_found', target: id, body: { error: 'Not found' } };
   const res = await completeTask(env, task, [], 'kelly');
-  return { target: id, body: { task: await agentTask(env, res.task, projects, true) } };
+  const log_id = await logWrite(c, 'tasks.done', id, { method: 'PATCH', path: `/tasks/${id}`, body: { status: task.status } });
+  return { target: id, body: { task: await agentTask(env, res.task, projects, true), log_id } };
+}));
+
+/** The task if Kelly may touch it (live, top-level, shared), else null: the caller answers 404. */
+async function mine(env: Env, id: string, projects: Projects) {
+  const task = await loadTask(env, id);
+  return task && !task.parent_id && shared(task, projectOf(projects, task)) ? task : null;
+}
+const gone = (id: string): Outcome => ({ status: 404, refused: 'not_found', target: id, body: { error: 'Not found' } });
+
+agent.patch('/tasks/:id', (c) => call(c, 'agent.tasks.update', 'compass:write.tasks', async () => {
+  const env = c.env, id = c.req.param('id');
+  const patch = parsePatch(await c.req.json().catch(() => null));
+  if ('error' in patch) return { status: 400, refused: 'invalid', target: id, body: { error: patch.error } };
+  const projects = await liveProjects(env);
+  const task = await mine(env, id, projects);
+  if (!task) return gone(id);
+  const fields = Object.keys(patch), before = Object.fromEntries(fields.map((k) => [k, task[k as keyof Task]]));
+  const next: Task = { ...task, ...patch, updated_at: now() };
+  if (patch.status && patch.status !== task.status) {
+    if (patch.status === 'waiting') { next.waiting_since = next.updated_at; fields.push('waiting_since'); }
+    next.done_at = patch.status === 'done' ? next.updated_at : null; fields.push('done_at');
+  }
+  await updateTask(env, next, fields);
+  await addEvent(env, next, 'kelly', 'edited', Object.keys(patch));
+  const log_id = await logWrite(c, 'tasks.update', id, { method: 'PATCH', path: `/tasks/${id}`, body: before });
+  return { target: id, body: { task: await agentTask(env, next, projects, true), log_id } };
+}));
+
+agent.delete('/tasks/:id', (c) => call(c, 'agent.tasks.delete', 'compass:write.tasks', async () => {
+  const env = c.env, id = c.req.param('id');
+  if (!(await mine(env, id, await liveProjects(env))) || !(await trashTask(env, id))) return gone(id);
+  const log_id = await logWrite(c, 'tasks.delete', id, { method: 'POST', path: `/tasks/${id}/restore` });
+  return { target: id, body: { ok: true, log_id } };
+}));
+
+agent.post('/tasks/:id/restore', (c) => call(c, 'agent.tasks.restore', 'compass:write.tasks', async () => {
+  const env = c.env, id = c.req.param('id');
+  if (!(await restoreTask(env, id))) return gone(id);
+  const projects = await liveProjects(env), task = await mine(env, id, projects);
+  if (!task) { await trashTask(env, id); return gone(id); } // not Kelly's to touch: put it back in Trash
+  const log_id = await logWrite(c, 'tasks.restore', id, { method: 'DELETE', path: `/tasks/${id}` });
+  return { target: id, body: { task: await agentTask(env, task, projects, true), log_id } };
 }));
 
 agent.get('/projects', (c) => call(c, 'agent.projects', 'compass:read.projects', async () => {
@@ -155,5 +200,7 @@ agent.get('/knowledge/search', (c) => call(c, 'agent.knowledge.search', 'compass
     return { status: e.status as ContentfulStatusCode, refused: e.code === 'rate_limited' ? 'rate_limited' : 'error', body: e.code === 'rate_limited' ? { error: e.code, limit: 'hour' } : { error: e.code } }; // `limit: 'hour'` tells Kelly this is the knowledge hour, not the 60-a-minute agent limit
   }
 }));
+
+kellyLogRoutes(agent);
 
 export default agent;

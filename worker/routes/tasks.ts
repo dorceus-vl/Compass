@@ -288,10 +288,20 @@ tasks.patch('/:id', async (c) => {
   return c.json({ task: next });
 });
 
-tasks.delete('/:id', async (c) => {
+/** Soft delete (Trash); false when missing or already trashed. Shared by the app route and Kelly's agent route. */
+export async function trashTask(env: Env, id: string): Promise<boolean> {
   const t = now();
-  const r = await c.env.DB.prepare('UPDATE tasks SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL').bind(t, c.req.param('id')).run();
-  if (!r.meta.changes) return c.json({ error: 'Not found' }, 404);
+  const r = await env.DB.prepare('UPDATE tasks SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL').bind(t, id).run();
+  return r.meta.changes > 0;
+}
+/** Undo of trashTask; false when the task is not in Trash. */
+export async function restoreTask(env: Env, id: string): Promise<boolean> {
+  const r = await env.DB.prepare('UPDATE tasks SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NOT NULL').bind(now(), id).run();
+  return r.meta.changes > 0;
+}
+
+tasks.delete('/:id', async (c) => {
+  if (!(await trashTask(c.env, c.req.param('id')))) return c.json({ error: 'Not found' }, 404);
   await audit(c.env, 'you', 'task.trash', c.req.param('id'));
   return c.json({ ok: true });
 });
