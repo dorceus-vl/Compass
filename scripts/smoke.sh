@@ -872,7 +872,7 @@ curl "${H[@]}" -X DELETE $B/api/projects/$K1PP | grep -q '"ok":true' || fail "pr
 # an item in Trash leaves search at once; the cron sweep takes its vectors; restored, the cron embeds it again
 curl "${H[@]}" -X DELETE $B/api/knowledge/items/$IAXO | grep -q '"ok":true' || fail "item trash"
 ! ks "axolotl" $K1P | grep -q axolotl || fail "a trashed item is still searchable"
-cron() { curl -s -X POST "$B/cdn-cgi/local/explorer/api/local/scheduled?worker=compass" -H 'Content-Type: application/json' -d '{"cron":"*/15 * * * *"}' | grep -q '"outcome":"ok"' || fail "cron run"; }
+cron() { curl -s "$B/cdn-cgi/handler/scheduled?cron=*%2F15+*+*+*+*" | grep -qx ok || fail "cron run"; } # this server itself; the explorer API picks a worker by name and can hit another running one
 cron; for _ in $(seq 1 40); do [ "$(kn "SELECT count(*) AS n FROM knowledge_chunks WHERE item_id='$IAXO' AND embedded=1")" = 0 ] && break; sleep 0.25; done
 [ "$(kn "SELECT count(*) AS n FROM knowledge_chunks WHERE item_id='$IAXO' AND embedded=1")" = 0 ] || fail "the cron sweep left a trashed item's vectors"
 curl "${H[@]}" -X POST $B/api/trash/knowledge_items/$IAXO/restore | grep -q '"ok":true' || fail "restore item"
