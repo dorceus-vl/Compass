@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Before Android 12: Compass's ground with the badge (from Android 12 the system splash uses the theme's colour and the app icon). -->
+<!-- Before Android 12: black with the opening picture (from Android 12 the system splash uses the theme's colour and the app icon). -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@color/compass_ground" />
-    <item android:width="160dp" android:height="160dp" android:gravity="center" android:drawable="@drawable/compass_badge" />
+    <item android:drawable="@android:color/black" />
+    <item android:width="320dp" android:height="320dp" android:gravity="center" android:drawable="@drawable/compass_badge" />
 </layer-list>
