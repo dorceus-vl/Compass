@@ -154,7 +154,7 @@ export async function purgeTrash(env: Env, all = false): Promise<Record<string, 
   const goneKrs = `SELECT id FROM key_results WHERE (deleted_at IS NOT NULL AND deleted_at < ?1) OR goal_id IN (${goneGoals})`;
   const q = (sql: string) => env.DB.prepare(sql).bind(cutoff);
   // One transaction: a concurrent trash or restore can't slip between the steps.
-  const [kchunks, kitems, events, times, checkins, links, krs, goals, , , tasks, messages, threads, kcolls, , , docs, raid, changes, lessons, decisions, baselines, stakeholders, milestones, , , , , projects, clips, , programs] = await env.DB.batch([
+  const [kchunks, kitems, events, times, checkins, links, krs, goals, , , , tasks, messages, threads, kcolls, , , docs, raid, changes, lessons, decisions, baselines, stakeholders, milestones, , , , , projects, clips, , programs] = await env.DB.batch([
     q(`DELETE FROM knowledge_chunks WHERE item_id IN (${goneItems}) OR collection_id IN (${goneColls}) RETURNING id`), // first, while tasks and reviews still name their project; their vectors go below
     q(`DELETE FROM knowledge_items WHERE id IN (${goneItems})`),
     q(`DELETE FROM task_events WHERE task_id IN (${goneTasks})`),
